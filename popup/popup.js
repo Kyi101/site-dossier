@@ -1,3 +1,5 @@
+import { libraryContext } from '../shared/collector-db.mjs';
+import { projectNames } from '../shared/library.mjs';
 const badgeEl = document.getElementById('state-badge');
 const pageHostEl = document.getElementById('page-host');
 const folderNameEl = document.getElementById('folder-name');
@@ -6,6 +8,7 @@ const guidanceEl = document.getElementById('guidance');
 const messageEl = document.getElementById('message');
 const noteEl = document.getElementById('note');
 const tagsEl = document.getElementById('tags');
+const projectEl = document.getElementById('project');
 const noteFieldsEl = document.getElementById('note-fields');
 const likedAspects = ['colors', 'typography', 'layout', 'spacing', 'imagery', 'motion', 'interactions', 'details'];
 const tasteInputs = likedAspects.map(aspect => document.getElementById(`like-${aspect}`));
@@ -24,6 +27,7 @@ const helpView = document.getElementById('help-view');
 const captureView = document.getElementById('capture-view');
 function showHelp(open) {
   helpView.hidden = !open;
+  if (open) void showLastResult();
   captureView.hidden = open;
   helpToggleBtn.setAttribute('aria-expanded', String(open));
   (open ? document.getElementById('help-heading') : helpToggleBtn).focus();
@@ -38,6 +42,27 @@ helpView.addEventListener('keydown', event => {
 });
 
 
+let stopShortcut = '';
+chrome.commands?.getAll().then(commands => {
+  stopShortcut = commands.find(c => c.name === 'stop-recording')?.shortcut || '';
+  render();
+}).catch(() => {});
+async function showLastResult() {
+  const panel = document.getElementById('last-result');
+  panel.hidden = true;
+  const scope = libraryScope, key = 'last-result:' + scope;
+  if (!chrome.storage.session) return;
+  try {
+    const info = (await chrome.storage.session.get(key))[key];
+    if (!info || scope !== libraryScope) return;
+    const time = new Date(info.savedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    document.getElementById('last-label').textContent = info.mode + ' saved · ' + time + (info.warnings.length ? ' · Check files' : '');
+    document.getElementById('last-details').textContent = info.warnings.join('\n') || 'All requested files were saved.';
+    panel.open = Boolean(info.warnings.length);
+    panel.hidden = false;
+  } catch { /* History expires with this Chrome session. */ }
+}
+
 let activeTab = null;
 let folderHandle = null;
 let folderPermission = 'prompt';
@@ -48,14 +73,30 @@ let loading = true;
 let busy = false;
 let busyAction = null;
 let folderChosen = false;
-let draftKey = null;
+let draftKey = null, libraryScope = '';
+async function loadForm(scope) {
+  libraryScope = scope;
+  document.getElementById('project-options').replaceChildren?.();
+  document.getElementById('last-result').hidden = true;
+  if (!helpView.hidden) void showLastResult();
+  if (!activeTab || !isRecordableUrl(activeTab.url)) return;
+  draftKey = 'capture-draft:' + (scope ? scope + ':' : '') + activeTab.url;
+  const key = draftKey;
+  restoreDraft({schema_version:1});
+  const stored = await chrome.storage.local.get(key);
+  if (draftKey === key) restoreDraft(stored[key]);
+}
 const libraryChannel = new BroadcastChannel('site-dossier-library-folder');
 libraryChannel.onmessage=async()=>{
   if(loading||busy||capture)return;
   try {
-    const next=await readStoredHandle();
+    const { handle:next, scope }=await libraryContext();
     if(loading||busy||capture)return;
     folderHandle=next;folderUnavailable=false;
+    if (scope !== libraryScope) {
+      loading=true; render();
+      try { await loadForm(scope); } finally { loading=false; render(); }
+    }
     try {folderPermission=next?await next.queryPermission({mode:'readwrite'}):'prompt';}
     catch {folderPermission='prompt';folderUnavailable=true;}
     render();
@@ -69,23 +110,17 @@ void initialize();
 async function initialize() {
   const [tabResult, folderResult, statusResult] = await Promise.allSettled([
     chrome.tabs.query({ active: true, currentWindow: true }),
-    readStoredHandle(),
+    libraryContext(),
     chrome.runtime.sendMessage({ type: 'CAPTURE_STATUS' })
   ]);
 
-  if (tabResult.status === 'fulfilled') {
-    activeTab = tabResult.value[0] || null;
-    if (activeTab && isRecordableUrl(activeTab.url)) {
-      draftKey = `capture-draft:${activeTab.url}`;
-      try {
-        const stored = await chrome.storage.local.get(draftKey);
-        restoreDraft(stored[draftKey]);
-      } catch {
-        showError('Could not restore this page’s form. Reopen the popup to try again.');
-      }
-    }
+  if (tabResult.status === 'fulfilled') activeTab = tabResult.value[0] || null;
+  if (folderResult.status === 'fulfilled' && !folderChosen) {
+    folderHandle = folderResult.value.handle;
+    libraryScope = folderResult.value.scope;
   }
-  if (folderResult.status === 'fulfilled' && !folderChosen) folderHandle = folderResult.value;
+  try { await loadForm(libraryScope); }
+  catch { showError('Could not restore this page’s form. Reopen the popup to try again.'); }
   if (statusResult.status === 'fulfilled' && statusResult.value?.ok) {
     capture = statusResult.value.capture;
     const interruption = statusResult.value.interruption;
@@ -108,6 +143,7 @@ async function initialize() {
 function restoreDraft(draft) {
   if (!draft || draft.schema_version !== 1) return;
   noteEl.value = typeof draft.note === 'string' ? draft.note : '';
+  projectEl.value = typeof draft.project === 'string' ? draft.project : '';
   tagsEl.value = typeof draft.tags === 'string' ? draft.tags : '';
   for (const [index, aspect] of likedAspects.entries()) {
     tasteInputs[index].checked = Array.isArray(draft.liked_aspects) && draft.liked_aspects.includes(aspect);
@@ -129,6 +165,7 @@ async function saveDraft() {
       schema_version: 1,
       note: noteEl.value,
       tags: tagsEl.value,
+      project: projectEl.value,
       liked_aspects: likedAspects.filter((aspect, index) => tasteInputs[index].checked),
       kind: selectionKindEl.checked ? 'selection' : 'page',
       mode: manualModeEl.checked ? 'manual' : 'auto',
@@ -161,7 +198,9 @@ function render() {
   pickDirBtn.title = 'Change the library folder for all capture modes';
   pickDirBtn.disabled = busy || captureActive;
   noteEl.disabled = loading || busy || captureActive || !recordable;
-  tagsEl.disabled = noteEl.disabled;
+  tagsEl.disabled = projectEl.disabled = noteEl.disabled;
+  document.getElementById('clear-form').disabled = noteEl.disabled;
+  document.getElementById('form-status').textContent = projectEl.value.trim() || (tagsEl.value.trim() || noteEl.value.trim() ? 'Added' : 'Optional');
   for (const input of tasteInputs) input.disabled = noteEl.disabled;
   autoModeEl.disabled = loading || busy || captureActive;
   manualModeEl.disabled = autoModeEl.disabled;
@@ -188,8 +227,8 @@ function render() {
       capture.phase === 'stopping' ? 'Stopping' : capture.phase === 'selecting' ? 'Selecting' : 'Recording', 'attention');
     guidanceEl.textContent = capture.phase === 'selecting' ? 'Choose and save on the page, or cancel here.' : capture.phase === 'recording'
       ? capture.mode === 'manual'
-        ? 'Manual recording continues across pages in its tab. Stop from here or the page bar.'
-        : 'Auto recording is active. Stop from here or the page bar.'
+        ? 'Manual follows this tab across pages. Stop here' + (stopShortcut ? ' or use ' + stopShortcut : '') + '.'
+        : 'Auto capture is active. Stop here' + (stopShortcut ? ' or use ' + stopShortcut : '') + '.'
       : ['processing', 'saving'].includes(capture.phase) ? 'Saving to your selected folder…' : 'Stopping the recording…';
   } else if (statusUnavailable) {
     setBadge('Unavailable', 'blocked');
@@ -212,8 +251,8 @@ function render() {
   } else {
     setBadge('', 'neutral');
     guidanceEl.textContent = selectionMode ? 'Choose a visible area on the page, then save.' : manualModeEl.checked
-      ? 'Browse within this tab. Stop when ready; 3-minute limit.'
-      : 'Scrolls to the bottom and saves; 3-minute limit.';
+      ? 'Follows this tab across sites for up to 3 minutes. Stop ' + (stopShortcut ? 'with ' + stopShortcut + ' or ' : '') + 'in this popup.'
+      : 'Scrolls and saves within 3 minutes. Reopen this popup to stop early.';
   }
 }
 
@@ -242,14 +281,13 @@ pickDirBtn.addEventListener('click', async () => {
     const handle = await window.showDirectoryPicker({
       mode: 'readwrite', id: 'site-dossier-local', startIn: 'downloads'
     });
-    await storeDirHandle(handle);
-    libraryChannel.postMessage('changed');
+    const { scope } = await libraryContext(handle);
     folderChosen = true;
     folderHandle = handle;
     folderUnavailable = false;
     try { folderPermission = await handle.queryPermission({ mode: 'readwrite' }); }
     catch { folderPermission = 'prompt'; folderUnavailable = true; }
-    // Keep the popup and its notes/taste choices available after choosing.
+    if (scope !== libraryScope) await loadForm(scope);
   } catch (err) {
     if (err?.name !== 'AbortError') showError(`Could not choose a folder: ${err.message || err}`);
   } finally {
@@ -275,16 +313,19 @@ startBtn.addEventListener('click', async () => {
     }
     if (folderPermission !== 'granted') throw new Error('Folder access was not granted.');
 
+    if ((await libraryContext()).scope !== libraryScope) throw new Error('Library changed. Reopen the popup to check your notes.');
     await deliverHandleToOffscreen(folderHandle);
     const viewportName = (activeTab.width && activeTab.width < 768) ? 'mobile' : 'desktop';
     const response = await chrome.runtime.sendMessage({
       type: 'CAPTURE_START',
+      libraryScope,
       kind: selectionKindEl.checked ? 'selection' : 'page',
       selectionTool: rectangleEl.checked ? 'rectangle' : 'element',
       tabId: activeTab.id,
       url: activeTab.url,
       title: activeTab.title || '',
       note: noteEl.value,
+      projects: projectEl.value.trim() ? [projectEl.value.trim()] : [],
       tags: tagsEl.value.split(',').map(t => t.trim()).filter(Boolean),
       preferences: {
         liked_aspects: likedAspects.filter((aspect, index) => tasteInputs[index].checked)
@@ -303,9 +344,27 @@ startBtn.addEventListener('click', async () => {
   }
 });
 
-for (const input of [noteEl, tagsEl]) input.addEventListener('input', saveDraft);
+document.getElementById('clear-form').addEventListener('click', () => {
+  restoreDraft({schema_version:1}); render(); void saveDraft();
+});
+for (const input of [noteEl, tagsEl, projectEl]) input.addEventListener('input', () => { render(); return saveDraft(); });
 for (const input of tasteInputs) input.addEventListener('change', saveDraft);
-noteFieldsEl.addEventListener('toggle', saveDraft);
+let pendingHints;
+async function fillProjects() {
+  const folder = folderHandle;
+  if (!folder || folderPermission !== 'granted' || pendingHints === folder) return;
+  pendingHints = folder;
+  try {
+    const projects = await projectNames(folder);
+    if (folder === folderHandle) document.getElementById('project-options').replaceChildren(...projects.map(name=>new Option(name,name)));
+  } catch { /* Free text works even if the folder is temporarily unreadable. */ }
+  finally { if (pendingHints === folder) pendingHints = null; }
+}
+noteFieldsEl.addEventListener('toggle', () => {
+  if (noteFieldsEl.open) void fillProjects();
+  return saveDraft();
+});
+projectEl.addEventListener('focus', fillProjects);
 for (const input of [manualModeEl, autoModeEl, selectionKindEl, pageKindEl, rectangleEl, elementsEl]) {
   input.addEventListener('change', () => { render(); void saveDraft(); });
 }
@@ -375,36 +434,6 @@ function isRecordableUrl(url) {
 function safeHost(url) {
   if (!url) return 'Restricted page';
   try { return new URL(url).host || 'Local page'; } catch { return 'Restricted page'; }
-}
-
-// IndexedDB helpers — shared schema with offscreen.js.
-function openDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open('design-capture', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('config');
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function readStoredHandle() {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('config', 'readonly');
-    const req = tx.objectStore('config').get('inspoDirHandle');
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function storeDirHandle(handle) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('config', 'readwrite');
-    tx.objectStore('config').put(handle, 'inspoDirHandle');
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
 }
 
 // Opening from a toolbar click grants activeTab on the current page.

@@ -1,9 +1,14 @@
 // Content script — runs in the page's context.
-// Injects floating record banner, handles screenshot + HTML + token capture on stop.
+// Keep recording UI outside the tab. Only the final result appears on the page.
 
 (() => {
-  if (window.__designCaptureLoaded__) return;
-  window.__designCaptureLoaded__ = true;
+  if (window.__designCaptureLoaded__) {
+    window.__designCaptureLoaded__.clearResult?.();
+    return;
+  }
+  window.__designCaptureLoaded__ = {
+    clearResult() { if (['saved','failed'].includes(banner?.dataset.state)) removeBanner(); }
+  };
 
   let banner = null;
   let bannerHost = null;
@@ -35,6 +40,7 @@
   });
 
   function injectBanner(css) {
+    if (banner && ['saved', 'failed'].includes(banner.dataset.state)) removeBanner();
     if (banner) return;
     // A closed custom element keeps page CSS and scanners out of the controls.
     // Neutral names avoid ad-slot heuristics; opaque custom elements protect
@@ -69,8 +75,7 @@
       <button type="button" aria-label="Stop recording" disabled hidden>Stop</button>
     `;
     shadow.append(banner);
-    document.documentElement.appendChild(bannerHost);
-    bannerHost.showPopover();
+    // Keep the host detached through video, all screenshot passes and stitching.
     startedAt = Date.now();
     banner.querySelector('button').addEventListener('click', () => stopCapture());
   }
@@ -91,6 +96,10 @@
   function setBannerState(state, label, detail) {
     if (!banner) return;
     banner.dataset.state = state;
+    if (['saved', 'failed'].includes(state) && !bannerHost.isConnected) {
+      document.documentElement.appendChild(bannerHost);
+      try { bannerHost.showPopover(); } catch { /* Navigation during completion. */ }
+    }
     banner.classList.remove('warning');
     banner.querySelector('.state').textContent = label;
     if (detail !== undefined) banner.querySelector('.shots').textContent = detail;

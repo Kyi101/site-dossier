@@ -13,10 +13,18 @@ export function sourceURL(value) {
   if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) throw new Error('Use a public http or https source link.');
   return u.href;
 }
+export const MAX_JSON_BYTES = 2 * 1024 * 1024;
+function revisionJSON(record) {
+  const json = JSON.stringify(record, null, 2);
+  if (new Blob([json]).size > MAX_JSON_BYTES) {
+    throw new Error('The note and its history exceed 2 MiB. The previous version is unchanged. Save the new text separately.');
+  }
+  return json;
+}
 export async function readJSON(dir, name) {
   try {
     const file = await (await dir.getFileHandle(name)).getFile();
-    if (file.size > 2 * 1024 * 1024) throw new Error(`${name} is too large.`);
+    if (file.size > MAX_JSON_BYTES) throw new Error(`${name} is too large.`);
     return JSON.parse(await file.text());
   } catch (err) { if (err.name === 'NotFoundError') return null; throw err; }
 }
@@ -85,13 +93,14 @@ export async function saveReference(root, input, blob, { createOnly = false, exp
     if (!(blob instanceof Blob) || !IMAGE_TYPES.includes(blob.type) || !blob.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Choose a PNG, JPEG, WebP or GIF under 20 MB.');
     const ext = { 'image/png':'png', 'image/jpeg':'jpg', 'image/webp':'webp', 'image/gif':'gif' }[blob.type];
     media = 'image.' + ext;
-    await writeFile(dir, media, blob);
   }
   const { image, _folder, revision: discardedRevision, ...fields } = input;
   const record = { ...fields, project: projectsOf(input).includes('App redesign'), projects: projectsOf(input), schema_version: 1,
     media, revision: crypto.randomUUID(), updated: new Date().toISOString() };
+  const json = revisionJSON(record);
+  if (!old?.media) await writeFile(dir, media, blob);
   const versions = await dir.getDirectoryHandle('revisions', { create: true });
-  await writeFile(versions, record.revision + '.json', JSON.stringify(record, null, 2));
+  await writeFile(versions, record.revision + '.json', json);
   await writeFile(versions, record.revision + '.md', noteText(record));
   // Commit last, so a failed media/note write leaves the previous revision readable.
   await writeFile(dir, 'current.json', JSON.stringify({ schema_version: 1, revision: record.revision }, null, 2));
@@ -106,12 +115,12 @@ export async function saveGuidance(root, input, expectedRevision = null) {
   if ((old?.revision || null) !== expectedRevision) throw new Error('This guidance changed elsewhere. Refresh before editing.');
   const record = { ...input, schema_version: 1, revision: crypto.randomUUID() };
   const revisions = await dir.getDirectoryHandle('revisions', { create: true });
-  await writeFile(revisions, record.revision + '.json', JSON.stringify(record, null, 2));
+  await writeFile(revisions, record.revision + '.json', revisionJSON(record));
   await writeFile(revisions, record.revision + '.md', `# ${record.title}\n\nStatus: ${record.status}\nScope: ${record.scope}\nReferences: ${record.references.join(', ')}\n\n${record.text}\n\nOnly confirmed guidance applies. Current task instructions take precedence.\n`);
   await writeFile(dir, 'current.json', JSON.stringify({ schema_version: 1, revision: record.revision }));
   return record;
 }
-export async function readLibrary(root) {
+export async function readLibrary(root, { metadataOnly = false } = {}) {
   await checkRoot(root);
   const result = { references: [], guidance: [], issues: [] };
   const dir = await optionalDir(root, LIBRARY_DIR);
@@ -130,6 +139,7 @@ export async function readLibrary(root) {
         if (kind === 'references') {
           validateRecord(record);
           if (!/^image\.(png|jpg|webp|gif)$/.test(record.media)) throw new Error('Invalid media path.');
+          if (metadataOnly) { result.references.push(record); continue; }
           const blob = await (await entry.getFileHandle(record.media)).getFile();
           if (!blob.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Missing or oversized image.');
           result.references.push({ ...record, blob });
@@ -145,4 +155,142 @@ export async function readLibrary(root) {
 }
 export async function dataURL(blob) {
   return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob); });
+}
+
+// A flat, optional shelf of copies. Never rename originals or replace a user's file.
+export async function exportImages(root) {
+  const library = await readLibrary(root);
+  const result = { written:0, existing:0, issues:[...library.issues] };
+  let output;
+  async function copyImage(blob, created, title, kind, identity, ext) {
+    if (!blob.size || blob.size > MAX_IMAGE_BYTES) throw new Error('Image missing or too large.');
+    const when = new Date(created);
+    const pad = n => String(n).padStart(2,'0');
+    const stamp = Number.isFinite(when.getTime()) ? when.getFullYear()+'-'+pad(when.getMonth()+1)+'-'+pad(when.getDate())+' '+pad(when.getHours())+pad(when.getMinutes()) : 'Undated';
+    const safe = Array.from(String(title || '').replace(/[<>:"/\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim()).slice(0,64).join('') || 'Untitled';
+    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity));
+    const suffix = [...new Uint8Array(digest,0,5)].map(n=>n.toString(16).padStart(2,'0')).join('');
+    const base = [stamp,safe,kind,suffix].join(' - ');
+    output ||= await root.getDirectoryHandle('Images',{create:true});
+    for (let i=1; i<=100; i++) {
+      const name = base + (i===1 ? '' : ' ('+i+')') + '.' + ext;
+      let prior;
+      try { prior = await (await output.getFileHandle(name)).getFile(); }
+      catch (error) { if (error.name!=='NotFoundError') throw error; }
+      if (!prior) {
+        await writeFile(output,name,blob);
+        result.written++;
+        return;
+      }
+      if (prior.size!==blob.size) continue;
+      const previous = new Uint8Array(await prior.arrayBuffer());
+      if (new Uint8Array(await blob.arrayBuffer()).every((value,index)=>value===previous[index])) {
+        result.existing++;
+        return;
+      }
+    }
+    throw new Error('Too many matching filenames.');
+  }
+  const edits = new Map();
+  for (const ref of library.references) {
+    if (ref.capturePath) { edits.set(ref.capturePath,ref); continue; }
+    try {
+      const url = ref.imageSource || ref.source;
+      const generic = /^(pasted( image)?|image reference|untitled reference)$/i.test(ref.title);
+      const title = generic ? (url ? new URL(url).hostname : 'Clipboard') : ref.title;
+      const kind = ref.kind==='screenshot' ? (ref.crop ? 'cropped screenshot' : 'screenshot') :
+        ref.imageSource ? 'web image' : ref.crop ? 'cropped image' : 'image';
+      await copyImage(ref.blob,ref.created,title,kind,ref.id,ref.media.split('.').pop());
+    } catch (error) { result.issues.push(ref.id+' · '+error.message); }
+  }
+  for await (const [name,dir] of root.entries()) {
+    if (dir.kind!=='directory' || name===LIBRARY_DIR || name==='Images') continue;
+    try { await dir.getFileHandle('url.txt'); } catch { continue; }
+    for await (const [pass,capture] of dir.entries()) {
+      if (capture.kind!=='directory' || !/^selection-(desktop|mobile)(-\d+)?$/.test(pass)) continue;
+      const key = name+'/'+pass;
+      try {
+        const meta = await readJSON(capture,'meta.json');
+        const selection = await readJSON(capture,'selections.json');
+        if (meta?.screenshot?.file!=='context.jpg' || !Array.isArray(selection?.items)) continue;
+        const title = edits.get(key)?.title || meta.title || name;
+        for (const [i,item] of selection.items.slice(0,8).entries()) {
+          const file = 'selection-'+String(i+1).padStart(2,'0')+'.png';
+          if (item.file!==file || !['element','rectangle'].includes(item.kind)) throw new Error('Invalid selection.');
+          const blob = await (await capture.getFileHandle(file)).getFile();
+          await copyImage(blob,meta.captured_at,title,item.kind+' '+(i+1),key+'/'+file,'png');
+        }
+      } catch (error) { result.issues.push(key+' · '+error.message); }
+    }
+  }
+  return result;
+}
+
+export async function ensureFolderGuidance(root, asset = file => fetch(chrome.runtime.getURL(file))) {
+  // Version the skill format separately from extension releases. Create only:
+  // neither a repeat capture nor an extension update replaces user edits.
+  const owned = await root.getDirectoryHandle('.site-dossier', { create: true });
+  const skills = await owned.getDirectoryHandle('skills', { create: true });
+  const reader = await skills.getDirectoryHandle('use-site-dossier-v2', { create: true });
+  await copyGuidanceIfMissing(asset, reader, 'SKILL.md', 'reference/use-site-dossier/SKILL.md');
+  // Write the entry last, so a newly created entry never points at a missing skill.
+  await copyGuidanceIfMissing(asset, root, 'SITE-DOSSIER.md', 'reference/SITE-DOSSIER.md');
+  // Upgrade only the exact previously shipped entry, never a user's edited guide.
+  const entry = await root.getFileHandle('SITE-DOSSIER.md');
+  const file = await entry.getFile();
+  if (file.size > 64 * 1024) return;
+  const text = await file.text();
+  const previous = await asset('reference/legacy-entry-v1.md');
+  const shippedV2 = 'efabb79feb662d6290d28e5ae8fc2137321f2b067dd1e0cc4b9f96b3986eef71';
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  const digest = Array.from(new Uint8Array(hash), x=>x.toString(16).padStart(2,'0')).join('');
+  if (digest === shippedV2 || (previous.ok && text === await previous.text())) {
+    const current = await asset('reference/SITE-DOSSIER.md');
+    if (!current.ok) throw new Error('Could not update folder guide.');
+    await writeFile(root, 'SITE-DOSSIER.md', await current.blob());
+  }
+}
+
+async function copyGuidanceIfMissing(asset, dir, name, source) {
+  try {
+    const existing = await dir.getFileHandle(name, { create: false });
+    if ((await existing.getFile()).size === 0) throw new Error(`${name} is empty; rename or remove it to regenerate the guide`);
+    return;
+  } catch (err) {
+    if (err.name !== 'NotFoundError') throw err;
+  }
+  const response = await asset(source);
+  if (!response.ok) throw new Error(`Could not load ${source}`);
+  const blob = await response.blob();
+  try {
+    await writeFile(dir, name, blob);
+  } catch (err) {
+    // A failed first write can leave a new empty file. Remove only that empty
+    // placeholder so the next capture can retry; never remove nonempty content.
+    try {
+      const created = await dir.getFileHandle(name, { create: false });
+      if ((await created.getFile()).size === 0) await dir.removeEntry(name);
+    } catch {}
+    throw err;
+  }
+}
+
+// Include website projects before the first Desktop edit creates a companion record.
+export async function projectNames(root, references) {
+  const records = references || (await readLibrary(root, {metadataOnly:true})).references;
+  const names = new Set(records.flatMap(projectsOf));
+  const known = new Set(records.map(r=>r.capturePath).filter(Boolean));
+  for await (const [name,dir] of root.entries()) {
+    if (dir.kind!=='directory' || name===LIBRARY_DIR || name==='Images') continue;
+    try {
+      await dir.getFileHandle('url.txt');
+      for await (const [pass,folder] of dir.entries()) {
+        if (!/^(?:selection-)?(?:mobile|desktop)(?:-\d+)?$/.test(pass) || folder.kind!=='directory' || known.has(name+'/'+pass)) continue;
+        const meta = await readJSON(folder,'meta.json');
+        if (Array.isArray(meta?.projects)) for (const p of meta.projects)
+          if (typeof p==='string' && p.trim() && p.length<=200) names.add(p);
+      }
+    } catch { /* Project hints are optional. */ }
+  }
+  return [...names].sort((a,b)=>a.localeCompare(b));
 }

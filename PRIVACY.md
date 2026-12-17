@@ -1,10 +1,10 @@
 # Privacy policy for Site Dossier
 
-Last updated: October 26, 2026
+Last updated December 17, 2026
 
 ## What Site Dossier does
 
-Site Dossier saves local design references after you start a page capture, save an element or rectangular selection, or collect images and screenshots in the side panel. You choose the output folder. You can stop page recording from the page control or popup, and close the selection panel when you are done.
+Site Dossier saves local design references after you start a page capture, save an element or rectangular selection, or collect images and screenshots in the side panel. You choose the output folder. You can stop page recording from the popup or the assigned extension shortcut, and close the selection panel when you are done.
 
 ## Information handled
 
@@ -16,19 +16,23 @@ Page content can include private or sensitive information, such as personal deta
 
 ## Storage and retention
 
-Capture media and page content are processed on your device. Temporary capture and selection-session metadata is kept in session storage so a suspended service worker can recover the active flow. Page capture metadata is cleared when the flow finishes. Selection-session context remains available between saves until the session ends, including when you close the picker or leave the page. A failed selection save may keep the selection available for retry. The selected folder handle is remembered in local IndexedDB so you can choose the same folder again. Chrome may ask you to grant access again.
+Capture media and page content are processed on your device. Temporary capture and selection-session metadata is kept in session storage so a suspended service worker can recover the active flow. Page capture metadata is cleared when the flow finishes. Selection-session context remains available between saves until the session ends, including when you close the picker or leave the page. A failed selection save may keep the selection available for retry. The extension remembers local folder handles in IndexedDB to match each library with its own tray and page drafts. Chrome may ask you to grant access again.
 
-As you edit the popup, the extension stores a local form draft associated with that exact page URL. It includes your note, tags, taste checkboxes, capture mode and whether the note section is open. Drafts survive closing the popup and restarting Chrome, and remain available after capture. Other pages use separate drafts. Editing or clearing the fields updates the stored draft. Drafts are stored only in this Chrome profile's extension local storage, not Chrome sync or your output folder.
+As you edit the popup, the extension stores a local form draft associated with the chosen library and that exact page URL. It includes your project, note, tags, taste checkboxes, capture mode and whether the note section is open. Drafts survive closing the popup and restarting Chrome, and remain available after capture. Other pages use separate drafts. Editing or clearing the fields updates the stored draft. Drafts are stored only in this Chrome profile's extension local storage, not Chrome sync or your output folder.
 
-Saved files remain in your chosen folder until you delete them yourself. You can change the destination in the popup or side panel; both use the same selected folder. Removing the extension clears its browser-stored folder selection and form drafts; it does not delete files already saved to your computer.
+Saved files remain in your chosen folder until you delete them yourself. Exporting to Images creates separate copies that persist after later changes to the originals. You can change the destination in the popup or side panel; both use the same selected folder. Removing the extension clears its browser-stored folder selection and form drafts; it does not delete files already saved to your computer.
 
 The collection side panel stores unsaved image files, image/source URLs, titles, notes, project names, tags and categories locally in the extension’s IndexedDB and local storage. These drafts survive panel closure and Chrome restarts. Successfully saved items are removed from the tray; failed saves remain for retry. Removing a tray item deletes that draft. Uninstalling the extension removes its remaining drafts, but does not delete saved files. Saved reference edits keep older revisions in the selected folder.
+
+Project suggestions come from saved references and capture metadata in the folder you selected. Quick guide keeps the latest save time, capture mode and any file warnings for that library in Chrome session storage. The extension stores a local flag once it has shown the optional app link after a successful collection.
 
 ## Collection permissions
 
 The side-panel and context-menu permissions provide the collection controls. The extension requests all-sites access during installation or update so you can collect remote images and take screenshots across tabs without repeatedly granting access. Collection runs only when you drag/paste an image, load an image link, or invoke a screenshot or rectangle capture. It does not capture automatically when you open the panel or switch tabs. Site access can be restricted in Chrome’s extension settings, which may prevent collection on those sites.
 
 ## Sharing and network requests
+
+If you click the optional Windows or macOS download link in Quick guide or the collection panel, a new tab opens the [Site Dossier website](https://kyii.studio/products/site-dossier/). The link contains no library, capture or page data. The app only reads your library when you give it access to the same folder.
 
 The extension does not upload captures to a developer-operated server and the developer receives no copy of your captures. It has no account system, analytics, advertising, or data-selling service.
 

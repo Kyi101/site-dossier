@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { saveReference, readLibrary, saveGuidance, sourceURL, LIBRARY_DIR } from '../shared/library.mjs';
+import { saveReference, readLibrary, exportImages, saveGuidance, sourceURL, LIBRARY_DIR } from '../shared/library.mjs';
 class Dir {
   kind='directory'; dirs=new Map(); files=new Map(); fail=null;
   constructor(name='root',root=null){this.name=name;this.root=root||this;}
@@ -63,4 +63,25 @@ test('category scope prefixes fit a full-length category name',async()=>{
   const root=new Dir(),scope='Category: '+'x'.repeat(200);
   await saveGuidance(root,{id:'long-category',title:'Scoped taste',text:'Only in this category.',scope,references:[],status:'confirmed',history:[]});
   assert.equal((await readLibrary(root)).guidance[0].scope,scope);
+});
+
+test('flat image export keeps originals, skips duplicates and protects other files', async()=>{
+  const root=new Dir();
+  const saved=await saveReference(root,{...ref(),title:'Peak / player?',kind:'screenshot'},image);
+  const page=await root.getDirectoryHandle('study',{create:true});
+  page.files.set('url.txt',new Blob(['https://example.test/']));
+  const pass=await page.getDirectoryHandle('selection-desktop',{create:true});
+  pass.files.set('meta.json',new Blob([JSON.stringify({title:'Layout',captured_at:saved.created,screenshot:{file:'context.jpg'}})]));
+  pass.files.set('selections.json',new Blob([JSON.stringify({items:[{kind:'element',file:'selection-01.png'}]})]));
+  pass.files.set('selection-01.png',image);
+  assert.deepEqual(await exportImages(root),{written:2,existing:0,issues:[]});
+  const folder=root.dirs.get('Images');
+  const name=[...folder.files.keys()].find(s=>s.includes('Peak player'));
+  assert.match(name,/screenshot - [a-f0-9]+\.png$/);
+  assert.equal(await folder.files.get(name).text(),'fixture-pixels');
+  assert.equal((await exportImages(root)).existing,2);
+  folder.files.set(name,new Blob(['mine']));
+  assert.equal((await exportImages(root)).written,1);
+  assert.equal(await folder.files.get(name).text(),'mine');
+  assert.equal((await readLibrary(root)).references[0].revision,saved.revision);
 });

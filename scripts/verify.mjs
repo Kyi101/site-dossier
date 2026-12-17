@@ -1,5 +1,6 @@
-import { sameViewport } from '../background/rectangle.mjs';
+import { sameViewport, captureWithRetry } from '../background/rectangle.mjs';
 import './verify-library.mjs';
+import { ensureFolderGuidance, projectNames } from '../shared/library.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -128,7 +129,7 @@ function backgroundHarness(shared = {}) {
     scripting: { async executeScript() { return [{ documentId, frameId: 0 }]; }, async insertCSS() {} },
     tabCapture: { getMediaStreamId(options, callback) { streamRequests.push(options); callback(streamId); } }
   };
-  vm.runInNewContext(read('background/background.js').replace("import './collector.mjs';", ''), { chrome, console, Date,
+  vm.runInNewContext(read('background/background.js').replace(/^import .*;$/gm, ''), { captureWithRetry, chrome, console, Date,
     fetch: async () => ({ ok: true, text: async () => read('content/banner.css') }) });
   const send = (message, sender = {}) => new Promise(resolve => {
     for (const listener of listeners) {
@@ -350,6 +351,22 @@ test('picked icon structure preserves geometry and marks bounded/truncated obser
   assert.equal(longPath.truncated, true);
 });
 
+test('optional app links use the public download page without sharing capture data', () => {
+  for (const file of ['popup/popup.html', 'sidepanel/sidepanel.html']) {
+    const html = read(file);
+    const links = [...html.matchAll(/<a\b[^>]*class="app-link"[^>]*>([\s\S]*?)<\/a>/g)];
+    assert.equal(links.length, 1, file);
+    const [link, label] = links[0];
+    assert.match(link, /href="https:\/\/kyii\.studio\/products\/site-dossier\/"/);
+    assert.match(link, /target="_blank"/);
+    assert.match(link, /rel="noopener noreferrer"/);
+    assert.match(label, /Windows or macOS/);
+    assert.doesNotMatch(html, /Site Dossier Desktop/);
+  }
+  assert.match(read('popup/popup.html'), /id="help-view"[^>]* hidden>[\s\S]*?class="app-link"/);
+  assert.match(read('sidepanel/sidepanel.html'), /id="after-save" hidden>[\s\S]*?class="app-link"/);
+});
+
 test('syntax, manifest, and required package files', () => {
   for (const file of ['background/background.js', 'background/collector.mjs', 'background/rectangle.mjs', 'sidepanel/sidepanel.mjs', 'shared/library.mjs', 'shared/collector-db.mjs', 'content/content.js', 'content/selection.js', 'shared/capture-math.js', 'popup/popup.js', 'offscreen/offscreen.js', 'offscreen/media.js']) {
     const result = spawnSync(process.execPath, ['--check', path.join(root, file)], { encoding: 'utf8' });
@@ -417,6 +434,7 @@ test('optional preview warnings retain diagnostics without changing successful c
     const response = await app.send({ type: kind === 'selection' ? 'SELECTION_BUNDLE_READY' : 'CAPTURE_BUNDLE_READY' }, fromTab);
     assert.equal(response.ok, true);
     assert.deepEqual(response.result.warnings, warnings);
+    assert.deepEqual(Array.from(app.state.get('last-result:').warnings), warnings);
     assert.equal(app.notifications.at(-1).title, 'Captured');
     assert.equal(app.notifications.at(-1).message, `Merged into bundle/${viewport}`);
   }
@@ -481,7 +499,8 @@ function writerHarness(rootDir = new FakeDir(), assetFetch = async file => new R
     chrome: { runtime: { onMessage: { addListener() {} }, getURL: value => value } },
     console: { warn() {}, log() {} }, ...overrides
   });
-  vm.runInContext(read('offscreen/offscreen.js'), context);
+  context.ensureFolderGuidance = root => ensureFolderGuidance(root, assetFetch);
+  vm.runInContext(read('offscreen/offscreen.js').replace(/^import .*library\.mjs.*$/m, ''), context);
   vm.runInContext('cachedDirHandle = rootDir', context);
   const writeBundle = vm.runInContext('writeBundle', context);
   return { rootDir, writeBundle, context };
@@ -927,6 +946,7 @@ async function popupHarness({ tabUrl = 'https://example.com/one', savedHandle = 
   const config = sharedConfig || new Map(savedHandle ? [['inspoDirHandle', savedHandle]] : []);
   const drafts = sharedDrafts || new Map();
   const db = {
+    close() {},
     transaction() {
       const tx = {
         objectStore() {
@@ -948,6 +968,8 @@ async function popupHarness({ tabUrl = 'https://example.com/one', savedHandle = 
     }
   };
   const context = {
+    navigator: {locks:{ request: (_key, action) => action() }},
+    crypto,
     document: { documentElement: { dataset: {} }, getElementById: element },
     indexedDB: {
       open() {
@@ -992,7 +1014,7 @@ async function popupHarness({ tabUrl = 'https://example.com/one', savedHandle = 
       close() { closed = true; }
     },
     BroadcastChannel: class {
-      postMessage() { queueMicrotask(() => this.onmessage({ data: { type: 'ACK' } })); }
+      postMessage() { queueMicrotask(() => this.onmessage?.({ data: { type: 'ACK' } })); }
       close() {}
     },
     URL, setTimeout, clearTimeout
@@ -1002,7 +1024,10 @@ async function popupHarness({ tabUrl = 'https://example.com/one', savedHandle = 
     async queryPermission() { return 'granted'; },
     async requestPermission() { return 'granted'; }
   };
-  await vm.runInNewContext(`(async () => { ${read('popup/popup.js')} })()`, context);
+  const collectorDb = read('shared/collector-db.mjs').replaceAll('export async function', 'async function');
+  context.projectNames = projectNames;
+  const popupCode = read('popup/popup.js').replace(/^import .*from .*shared\/.*$/gm, '');
+  await vm.runInNewContext(`(async () => { const libraryContext = (() => { ${collectorDb}\nreturn libraryContext; })();\n${popupCode} })()`, context);
   if (waitForReady) await new Promise(resolve => setImmediate(resolve));
   return { element, messages, pickerOptions, createdTabs, config, drafts, document: context.document,
     setDraftWriteError(error) { draftWriteError = error; }, get closed() { return closed; } };
@@ -1677,7 +1702,7 @@ function contentControlHarness({ screenshotError = null, saveError = null, pageH
     location: { href: 'https://example.com/' }, baseURI: 'https://example.com/', styleSheets: [],
     documentElement: {
       scrollWidth: 1000, scrollHeight: pageHeight, dataset: {},
-      appendChild(element) { bannerHost = element; return element; }
+      appendChild(element) { element.isConnected = true; bannerHost = element; return element; }
     },
     body: { scrollWidth: 1000, scrollHeight: pageHeight },
     querySelectorAll() { return []; }, querySelector() { return null; },
@@ -1707,6 +1732,7 @@ function contentControlHarness({ screenshotError = null, saveError = null, pageH
         classList: { add(name) { if (name === 'flash') flashes.push(now); }, remove() {} },
         attachShadow(options) {
           assert.equal(options.mode, 'closed');
+          bannerHost = this;
           return { append(surface) { banner = surface; } };
         },
         showPopover() { this.popoverOpen = true; },
@@ -1738,10 +1764,10 @@ function contentControlHarness({ screenshotError = null, saveError = null, pageH
         if (message.type === 'CAPTURE_VISIBLE_TAB') {
           Promise.resolve().then(() => {
             if (growingPage) document.documentElement.scrollHeight += 1000;
-            assert.equal(bannerHost.popoverOpen, true, 'control must stay in the top layer during screenshots');
+            assert.ok(!bannerHost.isConnected && !bannerHost.popoverOpen, 'recording UI must stay out of saved pixels');
             assert.equal(banner.style.getPropertyValue('opacity'), '');
             assert.equal(banner.style.getPropertyValue('visibility'), '');
-            assert.equal(controlRemovals.length, 0, 'control must remain mounted through saving');
+            assert.equal(controlRemovals.length, 0, 'the pending result must survive through saving');
             callback(screenshotError ? { error: screenshotError } : { dataUrl: 'data:image/png;base64,AA==' });
           });
         }
@@ -1790,16 +1816,15 @@ function contentControlHarness({ screenshotError = null, saveError = null, pageH
     get recorder() { return recorder; }, get tracksStopped() { return tracksStopped; } };
 }
 
-test('Manual page controls show the original session timer and route Stop to the extension', async () => {
+test('Manual keeps status off the recorded page and shows the result after saving', async () => {
   const app = contentControlHarness();
   await app.send({ type: 'INJECT_BANNER' });
   await app.send({ type: 'ATTACH_MANUAL_CONTROL', captureId: 'journey', startedAt: new Date(90000).toISOString() });
   assert.equal(app.banner.querySelector('.state').textContent, 'Manual recording');
   assert.equal(app.banner.querySelector('.timer').textContent, '10s');
   assert.equal(app.recorder, undefined);
-  app.banner.querySelector('button').click();
-  assert.equal(app.messages.at(-1).type, 'CAPTURE_STOP');
-  assert.equal(app.messages.at(-1).captureId, 'journey');
+  assert.ok(!app.bannerHost.isConnected);
+  assert.equal(app.bannerHost.popoverOpen, false);
   await app.send({ type: 'MANUAL_CAPTURE_STATE', captureId: 'journey', state: 'saving', label: 'Saving capture…' });
   await app.send({ type: 'MANUAL_CAPTURE_STATE', captureId: 'journey', state: 'saved', label: 'Saved', detail: 'bundle/desktop' });
   assert.equal(app.banner.dataset.state, 'saved');
@@ -1844,7 +1869,7 @@ test('Auto records and captures screenshots in one pass, then reuses them during
   const auto = contentControlHarness();
   assert.equal((await auto.send({ type: 'INJECT_BANNER' })).ok, true);
   assert.equal(auto.bannerHost.shadowRoot, null);
-  assert.equal(auto.bannerHost.popoverOpen, true);
+  assert.equal(auto.bannerHost.popoverOpen, false);
   assert.equal((await auto.send({ type: 'START_RECORDING', streamId: 'stream', mode: 'auto' })).ok, true);
   assert.equal(auto.banner.dataset.state, 'recording');
   assert.equal(auto.banner.querySelector('.state').textContent, 'Auto capture');
@@ -1889,7 +1914,7 @@ test('Stop during Auto saves captured tiles without starting a second scroll pas
   await auto.send({ type: 'START_RECORDING', streamId: 'stream', mode: 'auto' });
   await auto.runNext();
   assert.equal(auto.flashes.length, 1);
-  auto.banner.querySelector('button').click();
+  await auto.send({ type: 'STOP_RECORDING' });
   assert.equal(auto.banner.dataset.state, 'saving');
   assert.equal(auto.banner.querySelector('button').hidden, true);
   const movesAtStop = auto.scrolls.length;
@@ -2057,4 +2082,17 @@ test('rectangle capture rejects a changed viewport, scrolling, zoom or malformed
   assert.ok(sameViewport(before,{...before}));
   for(const change of [{width:900},{height:750},{x:20},{y:101},{ratio:1},{scale:1.5},{offsetX:5},{offsetY:3},{width:NaN}])assert.ok(!sameViewport(before,{...before,...change}));
   assert.ok(!sameViewport(before,null));
+});
+
+test('a visible-tab quota retry rechecks the target and cannot save a different page', async()=>{
+  const throttled = new Error('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota');
+  let reads = 0, checks = 0;
+  const capture = async () => { if (++reads===1) throw throttled; return 'pixels'; };
+  assert.equal(await captureWithRetry(capture, async()=>{checks++;}), 'pixels');
+  assert.equal(reads,2);
+  assert.equal(checks,1);
+  reads=0;
+  await assert.rejects(captureWithRetry(capture,async()=>{throw new Error('Tab switched');}), /Tab switched/);
+  assert.equal(reads,1);
+  await assert.rejects(captureWithRetry(async()=>{throw new Error('Permission denied');},()=>{throw new Error('Unexpected retry');}), /Permission denied/);
 });

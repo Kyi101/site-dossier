@@ -1,4 +1,5 @@
 import './collector.mjs';
+import { captureWithRetry } from './rectangle.mjs';
 
 // Service worker: routes capture messages. Capture details live in session
 // storage because Chrome can stop this worker while a recording is in progress.
@@ -24,6 +25,38 @@ function notify(title, message) {
     title,
     message
   });
+}
+
+// The action is outside the tab pixels, including across same-tab navigation.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'session' || !changes[CAPTURE_KEY]) return;
+  const capture = changes[CAPTURE_KEY].newValue;
+  const phase = capture?.phase;
+  const label = capture?.kind === 'selection' ? '' :
+    phase === 'recording' ? 'REC' : ['stopping','processing','saving'].includes(phase) ? '…' : '';
+  chrome.action.setBadgeBackgroundColor({ color: '#B23419' });
+  chrome.action.setBadgeText({ text: label });
+  chrome.action.setTitle({ title: label === 'REC' ? 'Site Dossier · Open to stop recording' :
+    label ? 'Site Dossier · Saving' : 'Site Dossier' });
+});
+
+chrome.commands?.onCommand.addListener(async command => {
+  if (command !== 'stop-recording') return;
+  const capture = await readCapture();
+  if (capture?.phase !== 'recording') return;
+  try {
+    await handleCaptureStop({ tabId: capture.tabId, captureId: capture.startedAt }, { id: chrome.runtime.id });
+  } catch (error) { notify('Could not stop recording', error.message); }
+});
+
+async function rememberResult(capture, result) {
+  // A preview problem never changes a successful save into a failed one.
+  const warnings = Array.isArray(result.warnings) ? result.warnings.filter(w=>typeof w==='string').slice(0,8) : [];
+  try {
+    const key = 'last-result:' + (capture.libraryScope || '');
+    await chrome.storage.session.set({[key]: {warnings, mode:capture.kind==='selection' ? 'Selection' :
+      capture.continuous ? 'Manual' : 'Auto', savedAt:Date.now()}});
+  } catch { /* The files on disk are authoritative. */ }
 }
 
 async function readCapture() {
@@ -207,6 +240,8 @@ async function handleCaptureStart(message) {
       title: message.title,
       note: message.note,
       tags: message.tags,
+      libraryScope: typeof message.libraryScope === 'string' ? message.libraryScope : '',
+      projects: Array.isArray(message.projects) ? message.projects.filter(p => typeof p === 'string' && p.length <= 200).slice(0,1) : [],
       preferences: message.preferences,
       kind: message.kind === 'selection' ? 'selection' : 'page',
       viewportSize: message.viewportSize,
@@ -418,6 +453,7 @@ async function finishManualCapture(message) {
     await chrome.storage.session.set({ [CAPTURE_KEY]: { ...capture, phase: 'saving' } });
     const response = await sendToOffscreen({ type: 'OFFSCREEN_MANUAL_SAVE', captureId: capture.startedAt });
     if (!response?.ok) throw new Error(response?.error || 'Could not save manual recording.');
+    await rememberResult(capture, response.result);
     notify('Captured', `${response.result.merged ? 'Merged into' : 'Wrote'} ${response.result.folderName}/${response.result.viewport}`);
     await manualState(capture, 'saved', message.reason === 'time-limit' ? 'Saved — 3-minute limit' : 'Saved', `${response.result.folderName}/${response.result.viewport}`);
     return response.result;
@@ -459,7 +495,15 @@ async function captureVisibleTab(sender) {
   await requireCapturePage(capture);
   const activeBefore = (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   if (activeBefore?.id !== capture.tabId) throw new Error('Capture tab is no longer active. Return to it and retry.');
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+  const dataUrl = await captureWithRetry(
+    () => chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }),
+    async () => {
+      if ((await readCapture())?.startedAt !== capture.startedAt) throw new Error('The capture has ended.');
+      await requireCapturePage(capture);
+      const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (active?.id !== tab.id) throw new Error('The captured tab is no longer active.');
+    }
+  );
   const activeAfter = (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   if (activeAfter?.id !== capture.tabId) throw new Error('Tab changed during screenshot capture.');
   await requireCapturePage(capture);
@@ -484,6 +528,7 @@ async function handleBundleReady(message, sender) {
         title: capture.title,
         note: capture.note,
         tags: capture.tags,
+        projects: capture.projects,
         preferences: capture.preferences,
         viewportSize: capture.viewportSize,
         viewportName: capture.viewportName,
@@ -497,6 +542,7 @@ async function handleBundleReady(message, sender) {
       }
     });
     if (!response?.ok) throw new Error(response?.error || 'Bundle write failed.');
+    await rememberResult(capture, response.result);
     notify('Captured',
       `${response.result.merged ? 'Merged into' : 'Wrote'} ${response.result.folderName}/${response.result.viewport}`);
     return response.result;

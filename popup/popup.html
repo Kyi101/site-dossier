@@ -20,7 +20,6 @@
     </header>
 
     <div id="capture-view">
-      <button id="open-collector" class="folder-button" type="button" style="width:100%; margin-top:16px">Collect images &amp; screenshots →</button>
       <p class="target-line"><span>Page</span><strong id="page-host">Checking…</strong></p>
 
       <section class="section" aria-labelledby="folder-heading">
@@ -37,6 +36,7 @@
         <div class="mode-options">
           <label><input id="kind-page" type="radio" name="capture-kind" value="page" checked><span>Page</span></label>
           <label><input id="kind-selection" type="radio" name="capture-kind" value="selection"><span>Selection</span></label>
+          <button aria-label="Collect images and screenshots" id="open-collector" class="folder-button" type="button" title="Collect images and screenshots in the side panel">Collect ↗</button>
         </div>
       </fieldset>
 
@@ -71,12 +71,16 @@
       </fieldset>
 
       <details id="note-fields" class="extras">
-        <summary>Add note &amp; tags <span>Optional</span></summary>
+        <summary>Project, note &amp; tags <span id="form-status">Optional</span></summary>
         <div class="extra-fields">
+          <label for="project">Project</label>
+          <input id="project" type="text" list="project-options" maxlength="200" placeholder="Choose or name a project" disabled>
+          <datalist id="project-options"></datalist>
           <label for="note">Note for your agent</label>
           <textarea id="note" rows="3" placeholder="Add any relevant context: what to reuse or avoid, a specific detail, or where you plan to use it." disabled></textarea>
           <label for="tags">Tags <span class="label-hint">· separate with commas</span></label>
           <input id="tags" type="text" placeholder="e.g. scroll-driven, storytelling, portfolio" disabled>
+          <button id="clear-form" type="button" class="folder-button">Clear page form</button>
         </div>
       </details>
 
@@ -94,11 +98,20 @@
         <button id="help-back" class="help-back" type="button">Back</button>
       </div>
       <div class="help-content">
+        <details id="last-result" hidden>
+          <summary id="last-label">Last capture</summary>
+          <p id="last-details"></p>
+        </details>
+        <section class="app-guide" aria-labelledby="app-heading">
+          <h2 id="app-heading">Site Dossier app <span class="label-hint">· Optional</span></h2>
+          <p>Open the same library folder in the app to search captures, edit notes and organize projects. You can also use the extension on its own.</p>
+          <a class="app-link" href="https://kyii.studio/products/site-dossier/" target="_blank" rel="noopener noreferrer">Download for Windows or macOS <span aria-hidden="true">↗</span></a>
+        </section>
         <h2>Auto</h2>
         <p>The default for regular pages. Scrolls, records video, and takes screenshots together. Stops at the bottom or at the 3-minute limit, then saves.</p>
 
         <h2>Manual</h2>
-        <p>For menus, animations, and other interactions you want to record yourself. You control the page until you press Stop or reach the 3-minute limit.</p>
+        <p>For menus, animations, and other interactions you want to record yourself. It follows this tab through reloads and visits to other sites until you stop or reach three minutes.</p>
         <p><strong>After Stop, the page scrolls once automatically for screenshots</strong>, then returns to your position. The video has already stopped.</p>
 
         <h2>Selection</h2>
@@ -106,8 +119,10 @@
         <p>Add an optional note for each item, then Save. The picker stays open so you can select and save another set. Close it or press Escape when finished. Your popup notes and taste choices apply to the capture as a whole. Escape cancels. Selections must fit inside the visible page; use Page capture for longer sections. Browser zoom is supported; reset pinch zoom before selecting.</p>
         <p>Selected browser animations are held until you save, deselect, or close. Selections save sharp crops, a context image, coordinates, and sampled structure/styles for picked elements. The picker is hidden from the images. A rectangle saves visual evidence only; neither tool exports a ready-to-use component.</p>
 
+        <h2>Collect images &amp; screenshots</h2>
+        <p>Open Collect to paste or drag images across tabs. Screenshot captures the visible page. Rectangle puts a single image in your tray. Use Selection instead to keep page context. Check the project, category and notes, then save.</p>
         <h2>Stop and saving</h2>
-        <p>Use Stop on the camera control or Stop recording in this popup. Keep the captured tab active until Saved appears. Saving can take a little while; a failed save shows an error.</p>
+        <p>Reopen Site Dossier and choose <strong>Stop recording</strong>. You can also use the shortcut assigned in Chrome’s extension settings. Keep the captured tab active until Saved appears. Saving can take a little while; a failed save shows an error.</p>
 
         <h2>Choose a folder</h2>
         <p>Choose opens the folder dialog directly. Select one library folder for all capture modes and allow access. Website captures and collected images share this setting; their files are organized automatically. On Windows, use a subfolder such as Desktop\Site Dossier. Chrome may block system folders or ask for access again after a browser restart.</p>
@@ -115,13 +130,15 @@
         <h2>What gets saved</h2>
         <p>Page captures save a full-page JPEG, readable page tiles, video, timestamped stills and a contact sheet when decoding succeeds, HTML, and sampled design tokens. Your taste selections, notes, and context stay with each capture. Files stay in your chosen folder.</p>
         <p>Capture the same page again on any day to add to its existing folder. Auto, Manual and selections each save separately inside it. The folder keeps its original name; earlier captures are preserved.</p>
-        <p>The camera control stays visible and appears in the JPEG and video. The HTML snapshot is a reference, not a guaranteed offline copy.</p>
+        <p>Recording controls stay outside your captures. Saved HTML can contain scripts. Use the JPEG for previewing.</p>
 
         <h2>Share your taste with an agent</h2>
         <p>Select only the aspects you like. Leave everything blank to save a reference without a preference. Use the note to describe what to reuse or avoid. Tags can describe patterns such as scroll-driven or storytelling, or organize references by project.</p>
-        <p>Your form is remembered locally for each page, including after a capture, closing this popup or switching tabs. Reopen it for a Manual pass or selections without filling it again. You can edit the fields for the next pass; other pages have separate forms.</p>
+        <p>Your form is remembered locally for each page and library, including after a capture, closing this popup or switching tabs. Reopen it for a Manual pass or selections without filling it again. You can edit the fields for the next pass; other pages have separate forms.</p>
         <p>Give your agent the save folder to explore. SITE-DOSSIER.md provides a visible starting point. It links to a reading skill that also explains older captures. Existing guide files are preserved; the skill is not installed into your agent automatically.</p>
 
+        <h2>Find files in Explorer or Finder</h2>
+        <p>In Collect, expand “Browse images in your folder” and choose Export to Images. It creates separate copies. Repeating the export skips unchanged copies.</p>
         <h2>Appearance</h2>
         <p>The popup follows your system theme automatically.</p>
       </div>

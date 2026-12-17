@@ -76,3 +76,15 @@ export function selectRectangle(token) {
   listen(dialog,'pointercancel',()=>finish(null));
   dialog.showModal(); cancel.focus({preventScroll:true});
 }
+
+// Chrome shares its visible-tab quota across every capture mode, including
+// calls made before a service worker restart. Retry only this transient error.
+export async function captureWithRetry(capture, recheck) {
+  try { return await capture(); }
+  catch (error) {
+    if (!error.message?.includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND')) throw error;
+    await new Promise(resolve => setTimeout(resolve, 1050));
+    await recheck();
+    return capture();
+  }
+}

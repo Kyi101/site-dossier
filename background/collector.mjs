@@ -1,6 +1,6 @@
-import { addItem } from '../shared/collector-db.mjs';
+import { addItem, libraryContext } from '../shared/collector-db.mjs';
 import { sourceURL } from '../shared/library.mjs';
-import { selectRectangle, dismissRectangle, viewport, sameViewport } from './rectangle.mjs';
+import { selectRectangle, dismissRectangle, viewport, sameViewport, captureWithRetry } from './rectangle.mjs';
 import '../shared/capture-math.js';
 const panelURL = chrome.runtime.getURL('sidepanel/sidepanel.html');
 const rectangleKey = 'collectorRectangle';
@@ -25,12 +25,20 @@ async function checkViewport(tabId, documentId, expected) {
   if(!sameViewport(expected,result?.result))throw new Error('The page moved or resized. Draw the rectangle again.');
 }
 async function screenshot(tabId, windowId, selection=null) {
+  const scope=selection?.scope ?? (await libraryContext()).scope;
   const before=await activePage(tabId,windowId), source=sourceURL(before.url);
   if(selection){
     if(before.url!==selection.url)throw new Error('The page changed. Draw the rectangle again.');
     await checkViewport(tabId,selection.documentId,selection.viewport);
   }
-  const data=await chrome.tabs.captureVisibleTab(windowId,{format:'png'});
+  const data=await captureWithRetry(
+    () => chrome.tabs.captureVisibleTab(windowId,{format:'png'}),
+    async () => {
+      const current=await activePage(tabId,windowId);
+      if(current.url!==before.url) throw new Error('The page changed. Capture again.');
+      if(selection) await checkViewport(tabId,selection.documentId,selection.viewport);
+    }
+  );
   const [after]=await chrome.tabs.query({active:true,windowId});
   if (!after || after.id!==before.id || after.url!==before.url || after.pendingUrl) throw new Error('The tab changed during capture. Try again.');
   let blob=await (await fetch(data)).blob(), crop;
@@ -44,7 +52,7 @@ async function screenshot(tabId, windowId, selection=null) {
       blob=await canvas.convertToBlob({type:'image/png'});
     } finally { bitmap.close(); }
   }
-  return addItem({title:before.title||new URL(source).hostname, source, blob, kind:'screenshot',...(crop?{crop}: {})});
+  return addItem({title:before.title||new URL(source).hostname, source, blob, kind:'screenshot',...(crop?{crop}: {})}, scope);
 }
 async function cancelRectangle() {
   const stored=(await chrome.storage.session.get(rectangleKey))[rectangleKey];
@@ -58,7 +66,7 @@ async function startRectangle(tabId,windowId) {
   if(capture && capture.phase!=='interrupted')throw new Error('Finish the current page capture or selection first.');
   await cancelRectangle();
   const token=crypto.randomUUID();
-  await chrome.storage.session.set({[rectangleKey]:{token,tabId,windowId,url:page.url}});
+  await chrome.storage.session.set({[rectangleKey]:{token,tabId,windowId,url:page.url,scope:(await libraryContext()).scope}});
   try {
     const [result]=await chrome.scripting.executeScript({target:{tabId},func:selectRectangle,args:[token]});
     if(result?.error)throw new Error(result.error.message||'Could not open the rectangle tool.');

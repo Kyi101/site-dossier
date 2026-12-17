@@ -1,3 +1,5 @@
+import { ensureFolderGuidance } from '../shared/library.mjs';
+
 const statusEl = document.getElementById('status');
 
 const handleChannel = new BroadcastChannel('design-capture-handles');
@@ -267,7 +269,7 @@ async function writeBundle(payload) {
     viewport_size: payload.viewportSize,
     capture_mode: payload.mode || 'auto',
     note_file: 'note.md',
-    tags: payload.tags || [],
+    tags: payload.tags || [], ...(payload.projects?.length ? { projects: payload.projects } : {}),
     user_preferences: preferences,
     video: {
       duration_s: payload.video.durationS || null,
@@ -460,55 +462,11 @@ async function writeSelectionBundle(payload, { handle, bundleDir, viewportDir, f
   const meta = { schema_version: 2, capture_kind: 'selection', url: payload.url, title: payload.title || null,
     captured_at: payload.selection.captured_at, started_at: payload.startedAt, viewport: viewportDirName,
     viewport_size: payload.selection.viewport, capture_mode: payload.selection.items[0].kind,
-    note_file: 'note.md', tags: payload.tags || [], user_preferences: normalizePreferences(payload.preferences),
+    note_file: 'note.md', tags: payload.tags || [], ...(payload.projects?.length ? { projects: payload.projects } : {}), user_preferences: normalizePreferences(payload.preferences),
     selection: { file: 'selections.json', count: items.length }, screenshot: { file: 'context.jpg', stop_reason: 'selection' },
     video: null, tool_version: payload.toolVersion, warnings };
   await writeFile(viewportDir, 'meta.json', new Blob([JSON.stringify(meta, null, 2)]));
   return { folderName, viewport: viewportDirName, merged: isMerge, warnings };
-}
-
-async function ensureFolderGuidance(root) {
-  // Version the skill format separately from extension releases. Create only:
-  // neither a repeat capture nor an extension update replaces user edits.
-  const owned = await root.getDirectoryHandle('.site-dossier', { create: true });
-  const skills = await owned.getDirectoryHandle('skills', { create: true });
-  const reader = await skills.getDirectoryHandle('use-site-dossier-v2', { create: true });
-  await copyGuidanceIfMissing(reader, 'SKILL.md', 'reference/use-site-dossier/SKILL.md');
-  // Write the entry last, so a newly created entry never points at a missing skill.
-  await copyGuidanceIfMissing(root, 'SITE-DOSSIER.md', 'reference/SITE-DOSSIER.md');
-  // Upgrade only the exact previously shipped entry, never a user's edited guide.
-  const entry = await root.getFileHandle('SITE-DOSSIER.md');
-  const text = await (await entry.getFile()).text();
-  const previous = await fetch(chrome.runtime.getURL('reference/legacy-entry-v1.md'));
-  if (previous.ok && text === await previous.text()) {
-    const current = await fetch(chrome.runtime.getURL('reference/SITE-DOSSIER.md'));
-    if (!current.ok) throw new Error('Could not update folder guide.');
-    await writeFile(root, 'SITE-DOSSIER.md', await current.blob());
-  }
-}
-
-async function copyGuidanceIfMissing(dir, name, source) {
-  try {
-    const existing = await dir.getFileHandle(name, { create: false });
-    if ((await existing.getFile()).size === 0) throw new Error(`${name} is empty; rename or remove it to regenerate the guide`);
-    return;
-  } catch (err) {
-    if (err.name !== 'NotFoundError') throw err;
-  }
-  const response = await fetch(chrome.runtime.getURL(source));
-  if (!response.ok) throw new Error(`Could not load ${source}`);
-  const blob = await response.blob();
-  try {
-    await writeFile(dir, name, blob);
-  } catch (err) {
-    // A failed first write can leave a new empty file. Remove only that empty
-    // placeholder so the next capture can retry; never remove nonempty content.
-    try {
-      const created = await dir.getFileHandle(name, { create: false });
-      if ((await created.getFile()).size === 0) await dir.removeEntry(name);
-    } catch {}
-    throw err;
-  }
 }
 
 async function writeFile(dirHandle, name, blob) {
@@ -535,7 +493,7 @@ function normalizePreferences(preferences = {}) {
 }
 
 function buildNoteMd(payload) {
-  const fields = { schema_version: 1, tags: payload.tags || [], ...normalizePreferences(payload.preferences) };
+  const fields = { schema_version: 1, tags: payload.tags || [], ...(payload.projects?.length ? { projects: payload.projects } : {}), ...normalizePreferences(payload.preferences) };
   const frontmatter = Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n');
   const body = payload.note || '';
   return `---\n${frontmatter}\n---\n\n${body}\n`;

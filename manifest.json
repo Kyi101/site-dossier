@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Site Dossier",
-  "version": "0.2.5",
+  "version": "0.2.8",
   "description": "Collect websites, images and screenshots with notes and tags in a local reference folder for you and your agents.",
   "permissions": [
     "activeTab",
@@ -26,6 +26,12 @@
   "background": {
     "service_worker": "background/background.js",
     "type": "module"
+  },
+  "commands": {
+    "stop-recording": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Stop and save the current Site Dossier recording"
+    }
   },
   "action": {
     "default_popup": "popup/popup.html",
